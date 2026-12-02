@@ -17,9 +17,8 @@
 # For each hsq and loop:
 #   1. Select one causal SNP from variants shared by
 #      EUR 5K rare and AFR rare
-#   2. EUR 5K + AFR META analysis
-#   3. EUR 10K rare analysis
-#   4. EUR 5K + AFR pooled rare analysis
+#   2. EUR 10K rare analysis
+#   3. EUR 5K + AFR pooled rare analysis
 #
 # Within the same hsq and loop, all three analyses use
 # exactly the same causal SNP.
@@ -43,7 +42,6 @@ mkdir -p "$TMP"
 
 PLINK=/work/home/ac3xibpp15/software/bin/plink
 GCTA=/work/home/shilulu/software/gcta-1.94.4/gcta
-METAL=/work/home/chengzesong/software/generic-metal/metal
 RSCRIPT=/public/software/VersionHub/R/4.5.1/Rscript
 
 ############################################################
@@ -270,168 +268,6 @@ run_meta_population()
         echo "[WARNING] No valid METAL input variants for ${POP}"
         return 1
     fi
-
-    return 0
-}
-
-############################################################
-# Run EUR 5K + AFR META analysis
-############################################################
-
-run_meta_analysis()
-{
-    local LOOP_DIR=$1
-    local CAUSAL=$2
-    local CAUSAL_CHR=$3
-    local CAUSAL_BP=$4
-    local REGION_START=$5
-    local REGION_END=$6
-    local HSQ=$7
-    local LOOP_ID=$8
-
-    local META
-    local LEAD_LINE
-    local LEAD_SNP
-    local LEAD_A1
-    local LEAD_A2
-    local LEAD_BETA
-    local LEAD_SE
-    local LEAD_P
-    local LEAD_CHR
-    local LEAD_BP
-    local LEAD_MAF
-    local CAUSAL_MAF
-    local MAF_DIFF
-    local BP_DIFF
-    local CAUSAL_LINE
-    local CAUSAL_A1
-    local CAUSAL_A2
-    local CAUSAL_BETA
-    local CAUSAL_SE
-    local CAUSAL_P
-
-    echo
-    echo "============================================================"
-    echo "[INFO] META analysis"
-    echo "[INFO] hsq=$HSQ"
-    echo "[INFO] loop=$LOOP_ID"
-    echo "[INFO] causal SNP=$CAUSAL"
-    echo "============================================================"
-
-    if ! run_meta_population EUR "$EUR" "$LOOP_DIR" "$CAUSAL" "$CAUSAL_CHR" "$REGION_START" "$REGION_END" "$HSQ"; then
-        echo "[WARNING] EUR component failed; META analysis skipped"
-        return 1
-    fi
-
-    if ! run_meta_population AFR "$AFR" "$LOOP_DIR" "$CAUSAL" "$CAUSAL_CHR" "$REGION_START" "$REGION_END" "$HSQ"; then
-        echo "[WARNING] AFR component failed; META analysis skipped"
-        return 1
-    fi
-
-    cat > "$LOOP_DIR/metal.conf" <<EOF
-SCHEME STDERR
-MARKER SNP
-ALLELE A1 A2
-EFFECT BETA
-STDERR SE
-PVALUE P
-WEIGHT N
-PROCESS EUR.tsv
-PROCESS AFR.tsv
-OUTFILE METAANALYSIS .TBL
-ANALYZE
-QUIT
-EOF
-
-    (
-        cd "$LOOP_DIR" || exit 1
-        "$METAL" metal.conf >/dev/null 2>&1
-    )
-
-    META=$LOOP_DIR/METAANALYSIS1.TBL
-
-    if [ ! -f "$META" ]; then
-        echo "[WARNING] METAL output was not generated"
-        return 1
-    fi
-
-    LEAD_LINE=$(awk 'NR>1 && $4!="NA" && $5!="NA" && $6!="NA"{print $1,$2,$3,$4,$5,$6}' "$META" | sort -k6,6g | head -1)
-
-    if [ -z "$LEAD_LINE" ]; then
-        echo "[WARNING] No valid lead SNP in META result"
-        return 1
-    fi
-
-    read -r LEAD_SNP LEAD_A1 LEAD_A2 LEAD_BETA LEAD_SE LEAD_P <<< "$LEAD_LINE"
-
-    read -r LEAD_CHR LEAD_BP <<< "$(awk -v s="$LEAD_SNP" '$2==s{print $1,$4; exit}' "$MERGED_BIM")"
-
-    if [ -z "$LEAD_CHR" ] || [ -z "$LEAD_BP" ]; then
-        read -r LEAD_CHR LEAD_BP <<< "$(awk -v s="$LEAD_SNP" '$2==s{print $1,$4; exit}' "${EUR}.bim")"
-    fi
-
-    if [ -z "$LEAD_CHR" ] || [ -z "$LEAD_BP" ]; then
-        read -r LEAD_CHR LEAD_BP <<< "$(awk -v s="$LEAD_SNP" '$2==s{print $1,$4; exit}' "${AFR}.bim")"
-    fi
-
-    if [ -z "$LEAD_CHR" ] || [ -z "$LEAD_BP" ]; then
-        echo "[WARNING] META lead SNP could not be annotated: $LEAD_SNP"
-        return 1
-    fi
-
-    CAUSAL_LINE=$(awk -v s="$CAUSAL" 'NR>1 && $1==s{print $2,$3,$4,$5,$6; exit}' "$META")
-
-    if [ -n "$CAUSAL_LINE" ]; then
-        read -r CAUSAL_A1 CAUSAL_A2 CAUSAL_BETA CAUSAL_SE CAUSAL_P <<< "$CAUSAL_LINE"
-    else
-        CAUSAL_A1="NA"
-        CAUSAL_A2="NA"
-        CAUSAL_BETA="NA"
-        CAUSAL_SE="NA"
-        CAUSAL_P="NA"
-    fi
-
-    LEAD_MAF=$(awk -v s="$LEAD_SNP" '$2==s{print $5; exit}' "$MERGED_FRQ")
-    CAUSAL_MAF=$(awk -v s="$CAUSAL" '$2==s{print $5; exit}' "$MERGED_FRQ")
-
-    [ -z "$LEAD_MAF" ] && LEAD_MAF="NA"
-    [ -z "$CAUSAL_MAF" ] && CAUSAL_MAF="NA"
-
-    if [ "$LEAD_MAF" != "NA" ] && [ "$CAUSAL_MAF" != "NA" ]; then
-        MAF_DIFF=$(awk -v a="$LEAD_MAF" -v b="$CAUSAL_MAF" 'BEGIN{d=a-b; if(d<0)d=-d; print d}')
-    else
-        MAF_DIFF="NA"
-    fi
-
-    BP_DIFF=$(( LEAD_BP > CAUSAL_BP ? LEAD_BP - CAUSAL_BP : CAUSAL_BP - LEAD_BP ))
-
-    write_row \
-        "$HSQ" \
-        "$LOOP_ID" \
-        "$LEAD_SNP" \
-        "$LEAD_CHR" \
-        "$LEAD_BP" \
-        "$LEAD_A1" \
-        "$LEAD_A2" \
-        "$LEAD_BETA" \
-        "$LEAD_SE" \
-        "$LEAD_P" \
-        "$LEAD_MAF" \
-        "$CAUSAL" \
-        "$CAUSAL_CHR" \
-        "$CAUSAL_BP" \
-        "$CAUSAL_A1" \
-        "$CAUSAL_A2" \
-        "$CAUSAL_BETA" \
-        "$CAUSAL_SE" \
-        "$CAUSAL_P" \
-        "$CAUSAL_MAF" \
-        "$MAF_DIFF" \
-        "$BP_DIFF" \
-        >> "$META_OUT"
-
-    echo "[INFO] META lead SNP: $LEAD_SNP"
-    echo "[INFO] META lead P: $LEAD_P"
 
     return 0
 }
